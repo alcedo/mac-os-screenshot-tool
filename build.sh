@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 swift build -c release
-app=Screenshot.app
+app="Vic Screenshot App.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/ScreenshotTool" "$app/Contents/MacOS/"
@@ -19,8 +19,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 	<string>dev.local.ScreenshotTool</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon.icns</string>
+	<key>CFBundleDisplayName</key>
+	<string>Vic Screenshot App</string>
 	<key>CFBundleName</key>
-	<string>Screenshot</string>
+	<string>Vic Screenshot App</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
