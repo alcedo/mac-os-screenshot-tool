@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import ServiceManagement
 import SwiftUI
 
@@ -43,6 +44,9 @@ private struct SettingsView: View {
         .frame(width: 360)
         .fixedSize()
         .onChange(of: color) { AnnotationColor.current = NSColor(color) }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            if recorder != nil { toggleRecording() }
+        }
     }
 
     private func toggleRecording() {
@@ -52,8 +56,15 @@ private struct SettingsView: View {
             return
         }
         recorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if Int(event.keyCode) == kVK_Escape {
+                toggleRecording()
+                return nil
+            }
             let flags = event.modifierFlags.intersection([.control, .option, .shift, .command])
-            guard !flags.isDisjoint(with: [.control, .option, .command]) else { return nil }
+            guard !flags.isDisjoint(with: [.control, .option, .command]) else {
+                NSSound.beep()
+                return nil
+            }
             hotKey.shortcut = Shortcut(
                 keyCode: UInt32(event.keyCode),
                 modifiers: flags.rawValue,
