@@ -93,7 +93,7 @@ private final class Canvas: NSView, NSTextFieldDelegate {
 
     let toolPicker = NSSegmentedControl(labels: ["Arrow", "Text"], trackingMode: .selectOne, target: nil, action: nil)
     private let screenshot: Screenshot
-    private let color = NSColor.systemRed
+    private let color = AnnotationColor.current
     private var tool = Tool.arrow {
         didSet { toolPicker.selectedSegment = tool.rawValue }
     }
