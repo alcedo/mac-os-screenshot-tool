@@ -5,17 +5,27 @@ struct Screenshot {
     let image: CGImage
     let scale: CGFloat
 
+    private static let padding: CGFloat = 10
+
     var size: CGSize {
         CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
     }
 
-    func render(_ annotations: [Annotation]) -> CGImage {
+    func render(_ annotations: [Annotation]) -> (image: CGImage, rect: CGRect) {
+        let toPixels = CGAffineTransform(scaleX: scale, y: scale)
+        let shot = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let marks = annotations.reduce(CGRect.null) { $0.union($1.bounds) }.applying(toPixels)
+        let canvas = shot.contains(marks)
+            ? shot : shot.union(marks.insetBy(dx: -Self.padding * scale, dy: -Self.padding * scale)).integral
         let context = CGContext(
-            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: Int(canvas.width), height: Int(canvas.height), bitsPerComponent: 8, bytesPerRow: 0,
             space: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         )!
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        context.setFillColor(.white)
+        context.fill(CGRect(origin: .zero, size: canvas.size))
+        context.translateBy(x: -canvas.minX, y: -canvas.minY)
+        context.draw(image, in: shot)
         context.scaleBy(x: scale, y: scale)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
@@ -23,7 +33,7 @@ struct Screenshot {
             annotation.draw(in: context)
         }
         NSGraphicsContext.restoreGraphicsState()
-        return context.makeImage()!
+        return (context.makeImage()!, canvas.applying(toPixels.inverted()))
     }
 }
 
@@ -33,24 +43,42 @@ enum Annotation {
 
     static let font = NSFont.systemFont(ofSize: 20, weight: .semibold)
 
+    fileprivate var bounds: CGRect {
+        switch self {
+        case let .arrow(from, to, _):
+            Self.arrowShapes(from, to).reduce(CGRect.null) { $0.union($1.boundingBoxOfPath) }
+        case let .text(string, at, color):
+            CGRect(origin: at, size: Self.label(string, color).size())
+        }
+    }
+
     fileprivate func draw(in context: CGContext) {
         switch self {
         case let .arrow(from, to, color):
-            let angle = atan2(to.y - from.y, to.x - from.x)
-            let wings = [angle - .pi / 7, angle + .pi / 7].map {
-                CGPoint(x: to.x - 18 * cos($0), y: to.y - 18 * sin($0))
-            }
-            let shaftEnd = CGPoint(x: (wings[0].x + wings[1].x) / 2, y: (wings[0].y + wings[1].y) / 2)
-            context.setStrokeColor(color.cgColor)
             context.setFillColor(color.cgColor)
-            context.setLineWidth(4)
-            context.setLineCap(.round)
-            context.strokeLineSegments(between: [from, shaftEnd])
-            context.addLines(between: [to] + wings)
-            context.fillPath()
+            for shape in Self.arrowShapes(from, to) {
+                context.addPath(shape)
+                context.fillPath()
+            }
         case let .text(string, at, color):
-            NSAttributedString(string: string, attributes: [.font: Self.font, .foregroundColor: color]).draw(at: at)
+            Self.label(string, color).draw(at: at)
         }
+    }
+
+    private static func arrowShapes(_ from: CGPoint, _ to: CGPoint) -> [CGPath] {
+        let angle = atan2(to.y - from.y, to.x - from.x)
+        let wings = [angle - .pi / 7, angle + .pi / 7].map {
+            CGPoint(x: to.x - 18 * cos($0), y: to.y - 18 * sin($0))
+        }
+        let shaft = CGMutablePath()
+        shaft.addLines(between: [from, CGPoint(x: (wings[0].x + wings[1].x) / 2, y: (wings[0].y + wings[1].y) / 2)])
+        let head = CGMutablePath()
+        head.addLines(between: [to] + wings)
+        return [shaft.copy(strokingWithWidth: 4, lineCap: .round, lineJoin: .miter, miterLimit: 10), head]
+    }
+
+    private static func label(_ string: String, _ color: NSColor) -> NSAttributedString {
+        NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color])
     }
 }
 
@@ -59,7 +87,7 @@ final class AnnotatorWindow: NSWindow {
 
     init(_ screenshot: Screenshot) {
         canvas = Canvas(screenshot)
-        super.init(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init(contentRect: .zero, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         title = "Screenshot"
         level = .floating
         isReleasedWhenClosed = false
@@ -70,10 +98,13 @@ final class AnnotatorWindow: NSWindow {
 
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.screens[0]
         let available = contentRect(forFrameRect: screen.visibleFrame).size
-        let fit = min(1, available.width / screenshot.size.width, available.height / screenshot.size.height)
+        let room = 2 * Canvas.margin
+        contentMinSize = CGSize(width: room + 60, height: room + 60)
+        setContentSize(CGSize(
+            width: min(screenshot.size.width + room, available.width),
+            height: min(screenshot.size.height + room, available.height)
+        ))
         contentView = canvas
-        setContentSize(CGSize(width: screenshot.size.width * fit, height: screenshot.size.height * fit))
-        canvas.setBoundsSize(screenshot.size)
         setFrameOrigin(CGPoint(x: screen.visibleFrame.midX - frame.width / 2, y: screen.visibleFrame.midY - frame.height / 2))
     }
 
@@ -90,6 +121,7 @@ private final class Canvas: NSView, NSTextFieldDelegate {
 
     // NSTextField draws its text 2pt in from the left edge of its frame.
     private static let fieldTextInset: CGFloat = 2
+    static let margin: CGFloat = 60
 
     let toolPicker = NSSegmentedControl(labels: ["Arrow", "Text"], trackingMode: .selectOne, target: nil, action: nil)
     private let screenshot: Screenshot
@@ -118,8 +150,22 @@ private final class Canvas: NSView, NSTextFieldDelegate {
         fatalError("init(coder:) is not supported")
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        let room = 2 * Self.margin
+        let zoom = min(1, (newSize.width - room) / screenshot.size.width, (newSize.height - room) / screenshot.size.height)
+        setBoundsSize(CGSize(width: newSize.width / zoom, height: newSize.height / zoom))
+        setBoundsOrigin(CGPoint(
+            x: ((screenshot.size.width - bounds.width) / 2).rounded(),
+            y: ((screenshot.size.height - bounds.height) / 2).rounded()
+        ))
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        NSGraphicsContext.current?.cgContext.draw(screenshot.render(annotations + [draft].compactMap { $0 }), in: bounds)
+        NSColor.underPageBackgroundColor.setFill()
+        bounds.fill()
+        let (image, rect) = screenshot.render(annotations + [draft].compactMap { $0 })
+        NSGraphicsContext.current?.cgContext.draw(image, in: rect)
     }
 
     func handleKey(_ event: NSEvent) -> Bool {
@@ -131,7 +177,8 @@ private final class Canvas: NSView, NSTextFieldDelegate {
         case (true, "c"):
             window?.makeFirstResponder(nil)
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.writeObjects([NSImage(cgImage: screenshot.render(annotations), size: screenshot.size)])
+            let (image, rect) = screenshot.render(annotations)
+            NSPasteboard.general.writeObjects([NSImage(cgImage: image, size: rect.size)])
             window?.close()
         case (true, "z"):
             window?.makeFirstResponder(nil)
@@ -185,7 +232,8 @@ private final class Canvas: NSView, NSTextFieldDelegate {
         field.focusRingType = .none
         field.delegate = self
         let height = field.intrinsicContentSize.height
-        field.frame = CGRect(x: point.x, y: point.y - height / 2, width: bounds.width - point.x, height: height)
+        let y = min(max(point.y - height / 2, bounds.minY), bounds.maxY - height)
+        field.frame = CGRect(x: point.x, y: y, width: bounds.maxX - point.x, height: height)
         addSubview(field)
         window?.makeFirstResponder(field)
         editor = field
