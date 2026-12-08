@@ -4,6 +4,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var overlay: CaptureOverlay?
+    private var annotator: AnnotatorWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Screenshot")
@@ -23,8 +24,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 "Allow Screenshot in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen Screenshot."
             )
         }
-        overlay = CaptureOverlay { [weak self] _ in
+        annotator?.close()
+        overlay = CaptureOverlay { [weak self] screenshot in
             self?.overlay = nil
+            guard let screenshot else { return }
+            let annotator = AnnotatorWindow(screenshot)
+            self?.annotator = annotator
+            NSApp.activate(ignoringOtherApps: true)
+            annotator.makeKeyAndOrderFront(nil)
         }
     }
 }
