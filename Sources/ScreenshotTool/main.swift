@@ -1,17 +1,45 @@
 import AppKit
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private var overlay: CaptureOverlay?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Screenshot")
         let menu = NSMenu()
+        menu.addItem(withTitle: "Capture", action: #selector(capture), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
     }
+
+    @objc private func capture() {
+        guard overlay == nil else { return }
+        guard CGPreflightScreenCaptureAccess() else {
+            CGRequestScreenCaptureAccess()
+            return showAlert(
+                "Screen Recording permission needed",
+                "Allow Screenshot in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen Screenshot."
+            )
+        }
+        overlay = CaptureOverlay { [weak self] _ in
+            self?.overlay = nil
+        }
+    }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()
+func showAlert(_ message: String, _ information: String) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.informativeText = information
+    NSApp.activate(ignoringOtherApps: true)
+    alert.runModal()
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.run()
+}
