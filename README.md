@@ -41,3 +41,5 @@ Open **Settings…** from the menu bar icon to change the capture shortcut or an
 ```sh
 ./test.sh
 ```
+
+:)
