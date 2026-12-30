@@ -99,6 +99,59 @@ private func isRed(_ rgb: [UInt8]) -> Bool {
     }
 }
 
+@Test func rectangleIsBurnedInAsAnOutline() {
+    let rectangle = Annotation.rectangle(CGRect(x: 20, y: 10, width: 60, height: 30), color: .red)
+    let pixels = Pixels(shot().render([rectangle]).image)
+    for (x, y) in [(40, 50), (160, 50), (100, 20), (100, 80), (37, 50), (43, 50)] {
+        #expect(isRed(pixels.rgb(x, y)))
+    }
+    for (x, y) in [(100, 50), (48, 50), (152, 72), (30, 50), (170, 50), (100, 10), (100, 90)] {
+        #expect(pixels.rgb(x, y) == white)
+    }
+}
+
+@Test func rectangleOutsideGrowsTheImage() {
+    let rectangle = Annotation.rectangle(CGRect(x: 80, y: 30, width: 60, height: 50), color: .red)
+    let (image, rect) = shot(blue).render([rectangle])
+    let pixels = Pixels(image)
+    #expect(rect.minX == 0 && rect.minY == 0)
+    #expect(rect.maxX > 140 && rect.maxY > 80)
+    #expect(pixels.rgb(0, 0) == blue)
+    #expect(pixels.rgb(199, 99) == blue)
+    #expect(pixels.rgb(200, 99) == white)
+    #expect(pixels.rgb(199, 100) == white)
+    #expect(isRed(pixels.rgb(280, 120)))
+    #expect(isRed(pixels.rgb(220, 160)))
+    #expect(pixels.rgb(220, 120) == white)
+}
+
+@Test func rectangleDragsInAnyDirectionAndShiftMakesASquare() {
+    func rect(to: CGPoint, square: Bool) -> CGRect? {
+        guard case let .rectangle(rect, _) = Annotation.rectangle(
+            from: CGPoint(x: 50, y: 50), to: to, square: square, color: .red
+        ) else { return nil }
+        return rect
+    }
+    #expect(rect(to: CGPoint(x: 90, y: 60), square: false) == CGRect(x: 50, y: 50, width: 40, height: 10))
+    #expect(rect(to: CGPoint(x: 20, y: 10), square: false) == CGRect(x: 20, y: 10, width: 30, height: 40))
+    #expect(rect(to: CGPoint(x: 90, y: 60), square: true) == CGRect(x: 50, y: 50, width: 40, height: 40))
+    #expect(rect(to: CGPoint(x: 40, y: 20), square: true) == CGRect(x: 20, y: 20, width: 30, height: 30))
+    #expect(rect(to: CGPoint(x: 90, y: 30), square: true) == CGRect(x: 50, y: 10, width: 40, height: 40))
+}
+
+@Test func paletteOffersFiveDistinctColors() {
+    let colors = AnnotationColor.palette.map(\.color)
+    #expect(colors.count == 5)
+    #expect(Set(colors).count == 5)
+    #expect(Set(AnnotationColor.palette.map(\.name)).count == 5)
+    for (index, color) in colors.enumerated() {
+        #expect(AnnotationColor.paletteIndex(of: color) == index)
+    }
+    let nearlyBlue = NSColor(srgbRed: 0.0005, green: 0.4805, blue: 0.9995, alpha: 1)
+    #expect(AnnotationColor.paletteIndex(of: nearlyBlue) == 3)
+    #expect(AnnotationColor.paletteIndex(of: NSColor(srgbRed: 0.5, green: 0, blue: 0.5, alpha: 1)) == nil)
+}
+
 @Test func textOutsideIsCapturedWhole() {
     let (image, rect) = shot(blue).render([.text("Hi", at: CGPoint(x: -60, y: -40), color: .red)])
     let pixels = Pixels(image)

@@ -39,14 +39,27 @@ struct Screenshot {
 
 enum Annotation {
     case arrow(from: CGPoint, to: CGPoint, color: NSColor)
+    case rectangle(CGRect, color: NSColor)
     case text(String, at: CGPoint, color: NSColor)
 
     static let font = NSFont.systemFont(ofSize: 20, weight: .semibold)
+    private static let lineWidth: CGFloat = 4
+
+    static func rectangle(from: CGPoint, to: CGPoint, square: Bool, color: NSColor) -> Annotation {
+        var size = CGSize(width: to.x - from.x, height: to.y - from.y)
+        if square {
+            let side = max(abs(size.width), abs(size.height))
+            size = CGSize(width: copysign(side, size.width), height: copysign(side, size.height))
+        }
+        return .rectangle(CGRect(origin: from, size: size).standardized, color: color)
+    }
 
     fileprivate var bounds: CGRect {
         switch self {
         case let .arrow(from, to, _):
             Self.arrowShapes(from, to).reduce(CGRect.null) { $0.union($1.boundingBoxOfPath) }
+        case let .rectangle(rect, _):
+            rect.insetBy(dx: -Self.lineWidth / 2, dy: -Self.lineWidth / 2)
         case let .text(string, at, color):
             CGRect(origin: at, size: Self.label(string, color).size())
         }
@@ -60,6 +73,11 @@ enum Annotation {
                 context.addPath(shape)
                 context.fillPath()
             }
+        case let .rectangle(rect, color):
+            context.setStrokeColor(color.cgColor)
+            context.setLineWidth(Self.lineWidth)
+            context.setLineJoin(.round)
+            context.stroke(rect)
         case let .text(string, at, color):
             Self.label(string, color).draw(at: at)
         }
@@ -74,7 +92,7 @@ enum Annotation {
         shaft.addLines(between: [from, CGPoint(x: (wings[0].x + wings[1].x) / 2, y: (wings[0].y + wings[1].y) / 2)])
         let head = CGMutablePath()
         head.addLines(between: [to] + wings)
-        return [shaft.copy(strokingWithWidth: 4, lineCap: .round, lineJoin: .miter, miterLimit: 10), head]
+        return [shaft.copy(strokingWithWidth: lineWidth, lineCap: .round, lineJoin: .miter, miterLimit: 10), head]
     }
 
     private static func label(_ string: String, _ color: NSColor) -> NSAttributedString {
@@ -91,17 +109,27 @@ final class AnnotatorWindow: NSWindow {
         title = "Screenshot"
         level = .floating
         isReleasedWhenClosed = false
+        // Inset the tools from the window edge by as much as the traffic lights are on their side.
+        let edge = standardWindowButton(.closeButton)?.frame.minX ?? 8
+        let tools = NSStackView(views: [canvas.toolPicker, canvas.colorPicker])
+        tools.spacing = 12
+        tools.edgeInsets.right = edge
+        tools.frame.size = tools.fittingSize
         let accessory = NSTitlebarAccessoryViewController()
-        accessory.view = canvas.toolPicker
+        accessory.view = tools
         accessory.layoutAttribute = .trailing
         addTitlebarAccessoryViewController(accessory)
 
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.screens[0]
         let available = contentRect(forFrameRect: screen.visibleFrame).size
         let room = 2 * Canvas.margin
-        contentMinSize = CGSize(width: room + 60, height: room + 60)
+        // The title bar does not shrink its title, so keep the window wide enough for the tools to clear it.
+        let lights = standardWindowButton(.zoomButton)?.frame.maxX ?? 70
+        let titleWidth = title.size(withAttributes: [.font: NSFont.titleBarFont(ofSize: 0)]).width
+        let minWidth = max(room + 60, (lights + titleWidth + tools.frame.width + 4 * edge).rounded(.up))
+        contentMinSize = CGSize(width: minWidth, height: room + 60)
         setContentSize(CGSize(
-            width: min(screenshot.size.width + room, available.width),
+            width: min(max(screenshot.size.width + room, minWidth), available.width),
             height: min(screenshot.size.height + room, available.height)
         ))
         contentView = canvas
@@ -116,22 +144,38 @@ final class AnnotatorWindow: NSWindow {
 
 private final class Canvas: NSView, NSTextFieldDelegate {
     private enum Tool: Int {
-        case arrow, text
+        case arrow, rectangle, text
+
+        var cursor: NSCursor {
+            self == .text ? .iBeam : .crosshair
+        }
     }
 
     // NSTextField draws its text 2pt in from the left edge of its frame.
     private static let fieldTextInset: CGFloat = 2
     static let margin: CGFloat = 60
 
-    let toolPicker = NSSegmentedControl(labels: ["Arrow", "Text"], trackingMode: .selectOne, target: nil, action: nil)
+    let toolPicker = NSSegmentedControl(
+        labels: ["Arrow", "Rectangle", "Text"], trackingMode: .selectOne, target: nil, action: nil
+    )
+    let colorPicker = NSStackView()
     private let screenshot: Screenshot
-    private let color = AnnotationColor.current
+    private var color = AnnotationColor.current {
+        didSet {
+            editor?.textColor = color
+            markSelectedSwatch()
+        }
+    }
     private var tool = Tool.arrow {
-        didSet { toolPicker.selectedSegment = tool.rawValue }
+        didSet {
+            toolPicker.selectedSegment = tool.rawValue
+            window?.invalidateCursorRects(for: self)
+        }
     }
     private var annotations: [Annotation] = [] {
         didSet { needsDisplay = true }
     }
+    private var dragStart: CGPoint?
     private var draft: Annotation? {
         didSet { needsDisplay = true }
     }
@@ -143,7 +187,49 @@ private final class Canvas: NSView, NSTextFieldDelegate {
         toolPicker.selectedSegment = tool.rawValue
         toolPicker.target = self
         toolPicker.action = #selector(pickTool)
-        toolPicker.sizeToFit()
+        colorPicker.spacing = 6
+        for (index, swatch) in AnnotationColor.palette.enumerated() {
+            let button = NSButton(
+                image: Self.swatch(swatch.color, selected: false), target: self, action: #selector(pickColor)
+            )
+            button.alternateImage = Self.swatch(swatch.color, selected: true)
+            button.setButtonType(.toggle)
+            button.isBordered = false
+            button.tag = index
+            button.toolTip = swatch.name
+            button.setAccessibilityLabel(swatch.name)
+            colorPicker.addArrangedSubview(button)
+        }
+        markSelectedSwatch()
+    }
+
+    private static func swatch(_ color: NSColor, selected: Bool) -> NSImage {
+        NSImage(size: CGSize(width: 18, height: 18), flipped: false) { rect in
+            let dot = NSBezierPath(ovalIn: rect.insetBy(dx: 3, dy: 3))
+            color.setFill()
+            dot.fill()
+            // The outline keeps a swatch visible when it is close to the title bar's own color.
+            NSColor.labelColor.withAlphaComponent(0.3).setStroke()
+            dot.stroke()
+            if selected {
+                let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
+                ring.lineWidth = 1.5
+                NSColor.labelColor.setStroke()
+                ring.stroke()
+            }
+            return true
+        }
+    }
+
+    private func markSelectedSwatch() {
+        let selected = AnnotationColor.paletteIndex(of: color)
+        for case let button as NSButton in colorPicker.arrangedSubviews {
+            button.state = button.tag == selected ? .on : .off
+        }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: tool.cursor)
     }
 
     required init?(coder: NSCoder) {
@@ -185,6 +271,8 @@ private final class Canvas: NSView, NSTextFieldDelegate {
             _ = annotations.popLast()
         case (false, "a") where editor == nil:
             tool = .arrow
+        case (false, "r") where editor == nil:
+            tool = .rectangle
         case (false, "t") where editor == nil:
             tool = .text
         default:
@@ -197,6 +285,11 @@ private final class Canvas: NSView, NSTextFieldDelegate {
         tool = Tool(rawValue: toolPicker.selectedSegment) ?? tool
     }
 
+    @objc private func pickColor(_ swatch: NSButton) {
+        color = AnnotationColor.palette[swatch.tag].color
+        AnnotationColor.current = color
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard editor == nil else {
             window?.makeFirstResponder(nil)
@@ -204,23 +297,34 @@ private final class Canvas: NSView, NSTextFieldDelegate {
         }
         let point = convert(event.locationInWindow, from: nil)
         switch tool {
-        case .arrow:
-            draft = .arrow(from: point, to: point, color: color)
+        case .arrow, .rectangle:
+            dragStart = point
         case .text:
             beginText(at: point)
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard case let .arrow(from, _, color) = draft else { return }
-        draft = .arrow(from: from, to: convert(event.locationInWindow, from: nil), color: color)
+        guard let from = dragStart else { return }
+        let to = convert(event.locationInWindow, from: nil)
+        // A drag this short is a stray click, not a shape.
+        guard hypot(to.x - from.x, to.y - from.y) > 4 else { return draft = nil }
+        switch tool {
+        case .arrow:
+            draft = .arrow(from: from, to: to, color: color)
+        case .rectangle:
+            draft = .rectangle(from: from, to: to, square: event.modifierFlags.contains(.shift), color: color)
+        case .text:
+            break
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
-        if let draft, case let .arrow(from, to, _) = draft, hypot(to.x - from.x, to.y - from.y) > 4 {
+        if let draft {
             annotations.append(draft)
         }
         draft = nil
+        dragStart = nil
     }
 
     private func beginText(at point: CGPoint) {
